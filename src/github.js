@@ -16,6 +16,15 @@ const createCommitStatus = async ({
   }
 };
 
+const getParentSha = async ({ client, context, sha }) => {
+  const { data } = await client.rest.git.getCommit({
+    ...context.repo,
+    commit_sha: sha,
+  });
+
+  return (data.parents[0] || {}).sha;
+};
+
 const listComments = async ({
   client,
   context,
@@ -156,6 +165,7 @@ const replaceComment = async ({
 
 module.exports = {
   createCommitStatus,
+  getParentSha,
   listComments,
   insertComment,
   updateComment,

@@ -1,12 +1,11 @@
 import { Upload } from '@aws-sdk/lib-storage';
-import { GetObjectCommand, S3Client, S3 } from '@aws-sdk/client-s3';
+import { S3Client, S3 } from '@aws-sdk/client-s3';
 import * as fs from 'fs';
 
 const core = require('@actions/core');
 const github = require('@actions/github');
 
-const { backOff } = require('exponential-backoff');
-
+const { s3Download, findBaseCloverFile } = require('./base');
 const {
   readFile,
   readMetric,
@@ -17,21 +16,12 @@ const {
 } = require('./functions');
 const {
   createCommitStatus,
+  getParentSha,
   listComments,
   insertComment,
   upsertComment,
   replaceComment,
 } = require('./github');
-
-async function s3Download(s3, key, bucket) {
-  const destPath = 'baseClover.xml';
-  const params = { Bucket: bucket, Key: key };
-  const command = new GetObjectCommand(params);
-  const response = await s3.send(command);
-  const fileStream = fs.createWriteStream(destPath);
-  response.Body.pipe(fileStream);
-  return destPath;
-}
 
 async function s3Upload(s3, fileName, key, bucket) {
   const fileContent = fs.readFileSync(fileName);
@@ -96,6 +86,7 @@ async function run() {
     }))
     : undefined;
 
+  const client = github.getOctokit(githubToken);
   let baseCloverFileS3;
   if (s3) {
     if (sha) {
@@ -103,16 +94,16 @@ async function run() {
     }
     if (baseGitCommit && !baseCloverFile) {
       try {
-        // retry with exponential backoff to wait for base branch builds being stored
-        baseCloverFileS3 = await backOff(() => s3Download(s3, `${prefix}/${baseGitCommit}`, s3Bucket), {
-          numOfAttempts: 3,
-          startingDelay: 5000,
+        baseCloverFileS3 = await findBaseCloverFile({
+          sha: baseGitCommit,
+          download: (commitSha) => s3Download(s3, `${prefix}/${commitSha}`, s3Bucket),
+          getParentSha: (commitSha) => getParentSha({ client, context, sha: commitSha }),
         });
       } catch (err) {
         if (!ignoreMissingBase) {
           throw err;
         }
-        console.warn(`[ignored] Error downloading ${prefix}/${baseGitCommit} from ${s3Bucket}`, err);
+        console.warn(`[ignored] Error downloading the base coverage of ${baseGitCommit} from ${s3Bucket}`, err);
       }
     } else {
       console.log('Skipped analysis', { baseGitCommit, baseCloverFile });
@@ -126,7 +117,6 @@ async function run() {
     return;
   }
 
-  const client = github.getOctokit(githubToken);
   try {
     const coverage = await readFile(cloverFile);
     const baseCoverage = (baseCloverFileS3 || baseCloverFile)

@@ -21,6 +21,7 @@ Forked of <https://github.com/slavcodev/coverage-monitor-action|slavcodev/covera
 
 Create a workflow .yml file in your repositories .github/workflows directory.
 The action works with `pull_request` event (check coverage and comment) and with `push` event (store coverage report in S3 for diff).
+The diff uses the report of the pull request base commit. If that commit has no report (for example, a release commit with `[skip ci]`), the action uses the report of the nearest ancestor, up to 10 commits back. It waits for the reports of the base commit and its parent only.
 
 ### Inputs
 
