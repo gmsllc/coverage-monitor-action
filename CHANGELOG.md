@@ -16,7 +16,9 @@ Security - in case of vulnerabilities.
 
 ## [Unreleased]
 
-_TBD_
+- Fixed the diff when the base commit has no report: use the nearest ancestor with a report
+- Fixed the base report download: wait until the file is written before reading it
+- Changed the action runtime to Node.js 24
 
 ## [0.9.6] 2024-01-29
 

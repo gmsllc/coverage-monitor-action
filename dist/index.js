@@ -69008,6 +69008,59 @@ function wrappy (fn, cb) {
 
 /***/ }),
 
+/***/ 9932:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+const fs = __nccwpck_require__(7147);
+const { pipeline } = __nccwpck_require__(4845);
+const { GetObjectCommand } = __nccwpck_require__(9250);
+const { backOff } = __nccwpck_require__(3183);
+
+const MAX_DEPTH = 10;
+const WAITED_DEPTH = 2;
+const BACKOFF_OPTIONS = { numOfAttempts: 3, startingDelay: 5000 };
+
+async function s3Download(s3, key, bucket) {
+  const destPath = 'baseClover.xml';
+  const params = { Bucket: bucket, Key: key };
+  const command = new GetObjectCommand(params);
+  const response = await s3.send(command);
+  await pipeline(response.Body, fs.createWriteStream(destPath));
+  return destPath;
+}
+
+async function findBaseCloverFile({
+  sha,
+  download,
+  getParentSha,
+  depth = 0,
+}) {
+  if (!sha || depth >= MAX_DEPTH) {
+    throw new Error(`No base coverage in the ${MAX_DEPTH} commits up to the base commit`);
+  }
+  try {
+    return depth < WAITED_DEPTH
+      ? await backOff(() => download(sha), BACKOFF_OPTIONS)
+      : await download(sha);
+  } catch (error) {
+    console.warn(`No coverage for ${sha}`, error.message);
+  }
+  return findBaseCloverFile({
+    sha: await getParentSha(sha),
+    download,
+    getParentSha,
+    depth: depth + 1,
+  });
+}
+
+module.exports = {
+  s3Download,
+  findBaseCloverFile,
+};
+
+
+/***/ }),
+
 /***/ 4587:
 /***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
 
@@ -69286,6 +69339,15 @@ const createCommitStatus = async ({
   }
 };
 
+const getParentSha = async ({ client, context, sha }) => {
+  const { data } = await client.rest.git.getCommit({
+    ...context.repo,
+    commit_sha: sha,
+  });
+
+  return (data.parents[0] || {}).sha;
+};
+
 const listComments = async ({
   client,
   context,
@@ -69426,6 +69488,7 @@ const replaceComment = async ({
 
 module.exports = {
   createCommitStatus,
+  getParentSha,
   listComments,
   insertComment,
   updateComment,
@@ -69610,6 +69673,14 @@ module.exports = require("querystring");
 
 "use strict";
 module.exports = require("stream");
+
+/***/ }),
+
+/***/ 4845:
+/***/ ((module) => {
+
+"use strict";
+module.exports = require("stream/promises");
 
 /***/ }),
 
@@ -71424,8 +71495,7 @@ __nccwpck_require__.r(__webpack_exports__);
 const core = __nccwpck_require__(2186);
 const github = __nccwpck_require__(5438);
 
-const { backOff } = __nccwpck_require__(3183);
-
+const { s3Download, findBaseCloverFile } = __nccwpck_require__(9932);
 const {
   readFile,
   readMetric,
@@ -71436,21 +71506,12 @@ const {
 } = __nccwpck_require__(4587);
 const {
   createCommitStatus,
+  getParentSha,
   listComments,
   insertComment,
   upsertComment,
   replaceComment,
 } = __nccwpck_require__(8396);
-
-async function s3Download(s3, key, bucket) {
-  const destPath = 'baseClover.xml';
-  const params = { Bucket: bucket, Key: key };
-  const command = new _aws_sdk_client_s3__WEBPACK_IMPORTED_MODULE_2__.GetObjectCommand(params);
-  const response = await s3.send(command);
-  const fileStream = fs__WEBPACK_IMPORTED_MODULE_1__.createWriteStream(destPath);
-  response.Body.pipe(fileStream);
-  return destPath;
-}
 
 async function s3Upload(s3, fileName, key, bucket) {
   const fileContent = fs__WEBPACK_IMPORTED_MODULE_1__.readFileSync(fileName);
@@ -71515,6 +71576,7 @@ async function run() {
     }))
     : undefined;
 
+  const client = github.getOctokit(githubToken);
   let baseCloverFileS3;
   if (s3) {
     if (sha) {
@@ -71522,16 +71584,16 @@ async function run() {
     }
     if (baseGitCommit && !baseCloverFile) {
       try {
-        // retry with exponential backoff to wait for base branch builds being stored
-        baseCloverFileS3 = await backOff(() => s3Download(s3, `${prefix}/${baseGitCommit}`, s3Bucket), {
-          numOfAttempts: 3,
-          startingDelay: 5000,
+        baseCloverFileS3 = await findBaseCloverFile({
+          sha: baseGitCommit,
+          download: (commitSha) => s3Download(s3, `${prefix}/${commitSha}`, s3Bucket),
+          getParentSha: (commitSha) => getParentSha({ client, context, sha: commitSha }),
         });
       } catch (err) {
         if (!ignoreMissingBase) {
           throw err;
         }
-        console.warn(`[ignored] Error downloading ${prefix}/${baseGitCommit} from ${s3Bucket}`, err);
+        console.warn(`[ignored] Error downloading the base coverage of ${baseGitCommit} from ${s3Bucket}`, err);
       }
     } else {
       console.log('Skipped analysis', { baseGitCommit, baseCloverFile });
@@ -71545,7 +71607,6 @@ async function run() {
     return;
   }
 
-  const client = github.getOctokit(githubToken);
   try {
     const coverage = await readFile(cloverFile);
     const baseCoverage = (baseCloverFileS3 || baseCloverFile)
